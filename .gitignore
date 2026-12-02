@@ -1,0 +1,22 @@
+node_modules/
+.next/
+out/
+build/
+*.tsbuildinfo
+next-env.d.ts
+
+# Local secrets. Only .env.example belongs in git.
+.env
+.env.local
+.env*.local
+.env.production
+
+# n8n local state, including credentials and the encryption key
+n8n/data/
+n8n/.env
+
+.DS_Store
+coverage/
+
+# Scratch folder for offline Convex codegen
+.convex-tmp/
