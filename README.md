@@ -123,6 +123,10 @@ Only `.env.example` and `n8n/.env.example` are committed. `.gitignore` covers `.
 
 ## Architecture
 
+![LendLoop architecture: every path into the data passes through one authorization choke point in Convex, and every hop to n8n is HMAC signed](docs/architecture.svg)
+
+Every path into the data goes through one choke point, `convex/lib/policy.ts`, and every hop between Convex and n8n is signed both ways. The same thing in text:
+
 ```
  Browser (Next.js)                  Convex                               n8n (Docker)
  ─────────────────                  ──────                               ────────────
