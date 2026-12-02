@@ -1,0 +1,139 @@
+{
+  "name": "LendLoop: request notification",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lendloop-loan-event",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "99b09aa0-d66c-52da-8f7c-2968062cf38e",
+      "name": "Loan event webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "c3db4aac-df32-5726-8351-0c56e348ddb6"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Rejects anything Convex did not sign, then drops events already handled.\n// Throwing here stops the run, answers the webhook with an error, and hands\n// the failure to the error workflow.\nconst crypto = require('crypto');\n\nconst TOLERANCE_SECONDS = 300;\nconst secret = $env.LENDLOOP_WEBHOOK_SECRET;\nif (!secret) throw new Error('LENDLOOP_WEBHOOK_SECRET is not set on the n8n container');\n\nconst item = $input.first();\nconst headers = item.json.headers || {};\n\n// The signature covers the exact bytes Convex sent, so read the raw body (the\n// webhook node has \"Raw Body\" switched on). Convex sends JSON.stringify output,\n// so re-serialising the parsed body is a safe fallback if no binary is present.\nconst binaryKey = item.binary ? Object.keys(item.binary)[0] : undefined;\nconst rawBody = binaryKey\n  ? Buffer.from(item.binary[binaryKey].data, 'base64').toString('utf8')\n  : JSON.stringify(item.json.body);\n\nconst timestamp = String(headers['x-lendloop-timestamp'] || '');\nconst provided = String(headers['x-lendloop-signature'] || '');\nif (!/^\\d+$/.test(timestamp)) throw new Error('Rejected: missing or malformed timestamp');\nif (!provided.startsWith('v1=')) throw new Error('Rejected: missing or malformed signature');\n\nconst age = Math.abs(Math.floor(Date.now() / 1000) - Number(timestamp));\nif (age > TOLERANCE_SECONDS) throw new Error('Rejected: stale timestamp');\n\n// Convex signs the path of the URL it posted to.\nconst path = item.json.webhookUrl\n  ? new URL(item.json.webhookUrl).pathname\n  : '/webhook/lendloop-loan-event';\n\nconst canonical = ['v1', timestamp, 'POST', path, rawBody].join('\\n');\nconst expected = 'v1=' + crypto.createHmac('sha256', secret).update(canonical).digest('hex');\n\nconst a = Buffer.from(expected);\nconst b = Buffer.from(provided);\nif (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {\n  throw new Error('Rejected: bad signature');\n}\n\nconst event = JSON.parse(rawBody);\n\n// Convex retries a delivery it did not see succeed, with the same key. Keep a\n// week of keys so a retry after a slow response does not notify twice.\n// Static data persists for active (production) executions only.\nconst store = $getWorkflowStaticData('global');\nstore.seen = store.seen || {};\nconst key = headers['x-lendloop-idempotency-key'] || event.eventId;\nconst now = Date.now();\nfor (const [seenKey, at] of Object.entries(store.seen)) {\n  if (now - at > 7 * 24 * 3600 * 1000) delete store.seen[seenKey];\n}\nconst duplicate = Boolean(store.seen[key]);\nif (!duplicate) store.seen[key] = now;\n\nreturn [{ json: { ...event, duplicate } }];\n"
+      },
+      "id": "32953169-bcc7-5c4e-bb60-5924613e4acf",
+      "name": "Verify signature and dedupe",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: true, duplicate: $json.duplicate } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "bfd496eb-f109-5bb6-aad1-114ec97123bb",
+      "name": "Acknowledge",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        480,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Turns the event into one line a person reads. Duplicates stop here.\nconst lines = {\n  'loan.requested': (e) => `${e.borrower.displayName} asked to borrow ${e.toolName} from ${e.startDate} to ${e.endDate}.`,\n  'loan.approved': (e) => `${e.lender.displayName} approved ${e.toolName} for ${e.borrower.displayName}, ${e.startDate} to ${e.endDate}.`,\n  'loan.declined': (e) => `${e.toolName}: the request from ${e.borrower.displayName} was declined.`,\n  'loan.cancelled': (e) => `${e.borrower.displayName} withdrew the request for ${e.toolName}.`,\n  'loan.returned': (e) => `${e.toolName} is back with ${e.lender.displayName}.`,\n};\n\nreturn $input.all()\n  .filter((item) => !item.json.duplicate)\n  .map((item) => {\n    const e = item.json;\n    const render = lines[e.event];\n    return { json: {\n      eventId: e.eventId,\n      event: e.event,\n      loanId: e.loanId,\n      text: render ? render(e) : `${e.toolName}: ${e.status}`,\n    } };\n  });\n"
+      },
+      "id": "e73b638f-6296-5a10-bc2e-dc27659274f6",
+      "name": "Build message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        0
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "0800e0ed-f0b0-598c-bb15-10d7f7e153d5",
+      "name": "Send notification (swap for Slack or email)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        960,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Loan event webhook": {
+      "main": [
+        [
+          {
+            "node": "Verify signature and dedupe",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify signature and dedupe": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Acknowledge": {
+      "main": [
+        [
+          {
+            "node": "Build message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build message": {
+      "main": [
+        [
+          {
+            "node": "Send notification (swap for Slack or email)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "active": false,
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

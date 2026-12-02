@@ -1,0 +1,108 @@
+{
+  "name": "LendLoop: error handler",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "2f464435-4506-5eb6-ac51-80d75d8a2e35",
+      "name": "When a LendLoop workflow fails",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Same scheme as convex/lib/hmac.ts: sign \"v1\\n<ts>\\n<METHOD>\\n<path>\\n<body>\".\n// The secret comes from the container environment, never from this file.\nconst crypto = require('crypto');\n\nfunction requireEnv(name) {\n  const value = $env[name];\n  if (!value) throw new Error(`${name} is not set on the n8n container`);\n  return value;\n}\n\nfunction signRequest(method, path, body) {\n  const secret = requireEnv('LENDLOOP_WEBHOOK_SECRET');\n  const timestamp = String(Math.floor(Date.now() / 1000));\n  const canonical = ['v1', timestamp, method, path, body].join('\\n');\n  const signature = 'v1=' + crypto.createHmac('sha256', secret).update(canonical).digest('hex');\n  const base = requireEnv('CONVEX_HTTP_URL').replace(/\\/+$/, '');\n  return { url: base + path, timestamp, signature };\n}\n\n// Reports a failed run back to LendLoop, where it shows in the admin log.\n// The key is the failed execution, so retries of this report record it once.\nconst { execution = {}, workflow = {} } = $input.first().json;\nconst message = `${execution.lastNodeExecuted || 'unknown node'}: ${(execution.error && execution.error.message) || 'no message'}`;\nconst body = JSON.stringify({\n  workflow: workflow.name || 'unknown workflow',\n  message: message.slice(0, 400),\n});\nreturn [{ json: {\n  ...signRequest('POST', '/api/automation/error', body),\n  body,\n  idempotencyKey: `error:${workflow.id || 'unknown'}:${execution.id || Date.now()}`,\n} }];\n"
+      },
+      "id": "1551abc4-7a2a-5f5c-847c-8a601c1ab90b",
+      "name": "Sign error report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-lendloop-timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "x-lendloop-signature",
+              "value": "={{ $json.signature }}"
+            },
+            {
+              "name": "x-lendloop-idempotency-key",
+              "value": "={{ $json.idempotencyKey }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.body }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "31ef2a84-e0cd-5534-b3dd-71dbe1e524d7",
+      "name": "Report to LendLoop",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 5000
+    }
+  ],
+  "connections": {
+    "When a LendLoop workflow fails": {
+      "main": [
+        [
+          {
+            "node": "Sign error report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign error report": {
+      "main": [
+        [
+          {
+            "node": "Report to LendLoop",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "active": false,
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

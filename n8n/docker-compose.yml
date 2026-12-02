@@ -1,0 +1,52 @@
+# Self-hosted n8n for LendLoop.
+#
+#   cd n8n
+#   cp .env.example .env     # then fill in the three values
+#   docker compose up -d
+#   open http://localhost:5678
+#
+# The first visit asks you to create an owner account. That account is local to
+# this container; it is not related to Clerk.
+
+services:
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: lendloop-n8n
+    restart: unless-stopped
+    ports:
+      - "5678:5678"
+    environment:
+      N8N_HOST: localhost
+      N8N_PORT: "5678"
+      N8N_PROTOCOL: http
+      # The address n8n hands out for webhook URLs. Convex has to be able to
+      # reach it, so for a cloud Convex deployment this needs a tunnel or a
+      # public host rather than localhost. See the README.
+      WEBHOOK_URL: ${WEBHOOK_URL:-http://localhost:5678/}
+      GENERIC_TIMEZONE: ${GENERIC_TIMEZONE:-Europe/London}
+      TZ: ${GENERIC_TIMEZONE:-Europe/London}
+
+      # Encrypts stored credentials. Set it once and keep it: change it and
+      # every saved credential becomes unreadable.
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?set N8N_ENCRYPTION_KEY in n8n/.env}
+
+      # The workflows read these two through $env, which is what keeps them out
+      # of the exported JSON in n8n/workflows.
+      CONVEX_HTTP_URL: ${CONVEX_HTTP_URL:?set CONVEX_HTTP_URL in n8n/.env}
+      LENDLOOP_WEBHOOK_SECRET: ${LENDLOOP_WEBHOOK_SECRET:?set LENDLOOP_WEBHOOK_SECRET in n8n/.env}
+
+      # Lets expressions read $env at all. Off by default in recent n8n.
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      # The Code nodes need node:crypto to check and make signatures.
+      NODE_FUNCTION_ALLOW_BUILTIN: crypto
+
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_RUNNERS_ENABLED: "true"
+      # Keeps the execution history from growing without limit. Executions hold
+      # payloads, so this is a retention decision as much as a disk one.
+      EXECUTIONS_DATA_PRUNE: "true"
+      EXECUTIONS_DATA_MAX_AGE: "168"
+
+    volumes:
+      # Workflows, credentials and execution history. Git ignores this folder.
+      - ./data:/home/node/.n8n

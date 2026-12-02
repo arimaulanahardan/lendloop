@@ -1,0 +1,233 @@
+{
+  "name": "LendLoop: daily overdue reminders",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * *"
+            }
+          ]
+        }
+      },
+      "id": "dfb08327-824a-57e4-9e9a-33ffc193fdaf",
+      "name": "Every day at 09:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Same scheme as convex/lib/hmac.ts: sign \"v1\\n<ts>\\n<METHOD>\\n<path>\\n<body>\".\n// The secret comes from the container environment, never from this file.\nconst crypto = require('crypto');\n\nfunction requireEnv(name) {\n  const value = $env[name];\n  if (!value) throw new Error(`${name} is not set on the n8n container`);\n  return value;\n}\n\nfunction signRequest(method, path, body) {\n  const secret = requireEnv('LENDLOOP_WEBHOOK_SECRET');\n  const timestamp = String(Math.floor(Date.now() / 1000));\n  const canonical = ['v1', timestamp, method, path, body].join('\\n');\n  const signature = 'v1=' + crypto.createHmac('sha256', secret).update(canonical).digest('hex');\n  const base = requireEnv('CONVEX_HTTP_URL').replace(/\\/+$/, '');\n  return { url: base + path, timestamp, signature };\n}\n\n// GET has an empty body, and the empty string is what gets signed.\nreturn [{ json: signRequest('GET', '/api/overdue-loans', '') }];\n"
+      },
+      "id": "d6de525a-85ad-59d5-a241-9a4fee0517e7",
+      "name": "Sign request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-lendloop-timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "x-lendloop-signature",
+              "value": "={{ $json.signature }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "029e4642-5a60-5d50-afa2-3d545a048764",
+      "name": "Fetch overdue loans",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// One item per overdue loan. The endpoint already leaves out loans reminded\n// today, so a second run on the same day finds nothing to do.\nconst response = $input.first().json;\nreturn (response.loans || []).map((loan) => ({ json: { ...loan, asOf: response.asOf } }));\n"
+      },
+      "id": "c01feae8-5d31-56be-9102-eb91b24926c3",
+      "name": "One item per loan",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        0
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "624683a7-61fe-53b2-97e1-2f3fab2faf6a",
+      "name": "Send reminder (swap for Slack or email)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        960,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Same scheme as convex/lib/hmac.ts: sign \"v1\\n<ts>\\n<METHOD>\\n<path>\\n<body>\".\n// The secret comes from the container environment, never from this file.\nconst crypto = require('crypto');\n\nfunction requireEnv(name) {\n  const value = $env[name];\n  if (!value) throw new Error(`${name} is not set on the n8n container`);\n  return value;\n}\n\nfunction signRequest(method, path, body) {\n  const secret = requireEnv('LENDLOOP_WEBHOOK_SECRET');\n  const timestamp = String(Math.floor(Date.now() / 1000));\n  const canonical = ['v1', timestamp, method, path, body].join('\\n');\n  const signature = 'v1=' + crypto.createHmac('sha256', secret).update(canonical).digest('hex');\n  const base = requireEnv('CONVEX_HTTP_URL').replace(/\\/+$/, '');\n  return { url: base + path, timestamp, signature };\n}\n\n// One signed write-back per loan. The idempotency key is the loan plus the\n// day, so a retried run writes nothing new.\nreturn $input.all().map((item) => {\n  const loan = item.json;\n  const body = JSON.stringify({\n    loanId: loan.loanId,\n    outcome: 'sent',\n    detail: `Reminder sent: ${loan.toolName} is ${loan.daysOverdue} day(s) overdue (due ${loan.endDate}).`,\n  });\n  return { json: {\n    ...signRequest('POST', '/api/automation/reminder-result', body),\n    body,\n    idempotencyKey: `reminder:${loan.loanId}:${loan.asOf}`,\n  } };\n});\n"
+      },
+      "id": "30b559ce-1639-536b-a6a2-e2d7dfef7496",
+      "name": "Sign write-back",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-lendloop-timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "x-lendloop-signature",
+              "value": "={{ $json.signature }}"
+            },
+            {
+              "name": "x-lendloop-idempotency-key",
+              "value": "={{ $json.idempotencyKey }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.body }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "5b2abb3c-5fa2-5c17-8f24-52b049833318",
+      "name": "Record reminder in LendLoop",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1440,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 5000
+    }
+  ],
+  "connections": {
+    "Every day at 09:00": {
+      "main": [
+        [
+          {
+            "node": "Sign request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign request": {
+      "main": [
+        [
+          {
+            "node": "Fetch overdue loans",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch overdue loans": {
+      "main": [
+        [
+          {
+            "node": "One item per loan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One item per loan": {
+      "main": [
+        [
+          {
+            "node": "Send reminder (swap for Slack or email)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send reminder (swap for Slack or email)": {
+      "main": [
+        [
+          {
+            "node": "Sign write-back",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign write-back": {
+      "main": [
+        [
+          {
+            "node": "Record reminder in LendLoop",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "active": false,
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}
